@@ -40,6 +40,7 @@ const state = {
   show3dBuildings: true,
   showPlane: true,
   showAirdrops: true,
+  showLiveFeed: true,
   eventFilter: "all",
   eventTeamIds: new Set(),
   filteredEvents: [],
@@ -692,6 +693,12 @@ function syncReplayUI(ui) {
         : "📦 空投: 关";
   }
 
+  const liveBtn = $("btn-toggle-livefeed");
+  if (liveBtn) {
+    liveBtn.classList.toggle("active", state.showLiveFeed !== false);
+    liveBtn.textContent = state.showLiveFeed !== false ? "📢 播报: 开" : "📢 播报: 关";
+  }
+
   const hintEl = document.querySelector(".touch-hint");
   if (hintEl) {
     hintEl.textContent =
@@ -1094,6 +1101,11 @@ function syncLiveEventsProgress(currentTime, { forceFeed = false } = {}) {
   // 2. Update Floating Top-Right Live Killfeed Broadcast Overlay (only rebuild DOM when active items change)
   const feedEl = $("hud-live-feed");
   if (!feedEl || !replay) return;
+  if (!state.showLiveFeed) {
+    if (feedEl.innerHTML) feedEl.innerHTML = "";
+    state.lastLiveFeedSig = "";
+    return;
+  }
   const players = replay.players || {};
   const active = [];
   for (let i = 0; i < evs.length; i += 1) {
@@ -1150,13 +1162,14 @@ function syncLiveEventsProgress(currentTime, { forceFeed = false } = {}) {
         ev.type === "knock" ? SVG_KNOCK : ev.type === "revive" ? SVG_REVIVE : SVG_KILL;
       const hsHtml = ev.is_headshot ? SVG_HEADSHOT : "";
       const hsCls = ev.is_headshot ? " ev-hs" : "";
+      const weaponLbl = ev.weapon && ev.weapon !== "None" ? ev.weapon : ev.type === "revive" ? "救援" : "淘汰";
       return `
         <div class="live-feed-item ${cls} ev-${actionCls}${hsCls}${ageCls}" data-live-idx="${idx}" title="点击定位交火点">
           <span class="live-feed-time">${formatClock(ev.t)}</span>
           ${badgeHtml(ev.attacker_id, ev.attacker_team_id)}
           ${pNameHtml(ev.attacker_id, ev.attacker_name)}
           <span class="live-feed-act ${actionCls}${ev.is_headshot ? " hs" : ""}">
-            <span>${escapeHtml(ev.weapon)}</span>${iconHtml}${hsHtml}
+            <span>${escapeHtml(weaponLbl)}</span>${iconHtml}${hsHtml}
           </span>
           ${pNameHtml(ev.victim_id, ev.victim_name)}
           ${badgeHtml(ev.victim_id, ev.victim_team_id)}
@@ -1238,6 +1251,7 @@ function renderEventsList() {
       const hsHtml = ev.is_headshot ? SVG_HEADSHOT : "";
       const distStr = ev.distance ? ` ${Math.round(ev.distance)}m` : "";
       const hsCls = ev.is_headshot ? " ev-hs" : "";
+      const weaponLbl = ev.weapon && ev.weapon !== "None" ? ev.weapon : ev.type === "revive" ? "救援" : "淘汰";
 
       return `
         <div class="kf-card ${cls} ev-${actionCls}${hsCls}" data-ev-t="${ev.t}">
@@ -1248,8 +1262,8 @@ function renderEventsList() {
                 ${teamBadge(ev.attacker_id, ev.attacker_team_id)}
                 ${nameSpan(ev.attacker_id, ev.attacker_name)}
               </span>
-              <span class="kf-action ${actionCls}${ev.is_headshot ? " hs" : ""}" title="${escapeHtml(ev.weapon)}${distStr}">
-                <span class="kf-weapon-label">${escapeHtml(ev.weapon)}</span>
+              <span class="kf-action ${actionCls}${ev.is_headshot ? " hs" : ""}" title="${escapeHtml(weaponLbl)}${distStr}">
+                <span class="kf-weapon-label">${escapeHtml(weaponLbl)}</span>
                 <span class="kf-icons">${iconHtml}${hsHtml}</span>
               </span>
               <span class="kf-player right" title="${escapeHtml(ev.victim_name)}">
@@ -1790,11 +1804,14 @@ function bindUIEvents() {
 
   const PLANE_KEY = "squadlens_show_plane";
   const AIRDROP_KEY = "squadlens_show_airdrop";
+  const LIVEFEED_KEY = "squadlens_show_live_feed";
   try {
     const savedPlane = localStorage.getItem(PLANE_KEY);
     const savedAirdrop = localStorage.getItem(AIRDROP_KEY);
+    const savedLiveFeed = localStorage.getItem(LIVEFEED_KEY);
     if (savedPlane !== null) state.showPlane = savedPlane !== "0";
     if (savedAirdrop !== null) state.showAirdrops = savedAirdrop !== "0";
+    if (savedLiveFeed !== null) state.showLiveFeed = savedLiveFeed !== "0";
   } catch {
     // ignore storage errors
   }
@@ -1818,6 +1835,20 @@ function bindUIEvents() {
       // ignore
     }
     controller.setShowAirdrops(state.showAirdrops);
+  });
+  $("btn-toggle-livefeed")?.addEventListener("click", () => {
+    state.showLiveFeed = !state.showLiveFeed;
+    try {
+      localStorage.setItem(LIVEFEED_KEY, state.showLiveFeed ? "1" : "0");
+    } catch {
+      // ignore
+    }
+    const liveBtn = $("btn-toggle-livefeed");
+    if (liveBtn) {
+      liveBtn.classList.toggle("active", state.showLiveFeed);
+      liveBtn.textContent = state.showLiveFeed ? "📢 播报: 开" : "📢 播报: 关";
+    }
+    syncLiveEventsProgress(controller.currentTime, { forceFeed: true });
   });
 
   $("btn-dim-2d").addEventListener("click", () => {

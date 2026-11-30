@@ -1688,10 +1688,12 @@ button:disabled {
   background: linear-gradient(90deg, rgba(239, 68, 68, 0.13), rgba(18, 25, 38, 0.94) 55%);
 }
 
-/* Playback timeline progress highlighting on Killfeed cards */
+/* Playback timeline progress highlighting on Killfeed cards (preserve left event-type accent bar) */
 .kf-card.is-future {
   background: rgba(11, 15, 24, 0.72);
-  border-color: rgba(30, 41, 59, 0.6);
+  border-top-color: rgba(30, 41, 59, 0.6);
+  border-right-color: rgba(30, 41, 59, 0.6);
+  border-bottom-color: rgba(30, 41, 59, 0.6);
   opacity: 0.56;
 }
 
@@ -1701,7 +1703,9 @@ button:disabled {
 
 .kf-card.is-past {
   background: linear-gradient(90deg, rgba(30, 58, 95, 0.44), rgba(20, 33, 54, 0.92) 70%);
-  border-color: rgba(56, 189, 248, 0.28);
+  border-top-color: rgba(56, 189, 248, 0.28);
+  border-right-color: rgba(56, 189, 248, 0.28);
+  border-bottom-color: rgba(56, 189, 248, 0.28);
   opacity: 1;
 }
 
@@ -1712,7 +1716,9 @@ button:disabled {
 
 .kf-card.is-past.squad-ev {
   background: linear-gradient(90deg, rgba(245, 197, 24, 0.18), rgba(24, 38, 60, 0.95) 62%);
-  border-color: rgba(245, 197, 24, 0.58);
+  border-top-color: rgba(245, 197, 24, 0.58);
+  border-right-color: rgba(245, 197, 24, 0.58);
+  border-bottom-color: rgba(245, 197, 24, 0.58);
 }
 
 .kf-card.is-past.tk-ev {
@@ -1721,7 +1727,9 @@ button:disabled {
 
 .kf-card.is-current {
   background: linear-gradient(90deg, rgba(245, 197, 24, 0.28), rgba(37, 56, 88, 0.96) 65%);
-  border-color: rgba(245, 197, 24, 0.85);
+  border-top-color: rgba(245, 197, 24, 0.85);
+  border-right-color: rgba(245, 197, 24, 0.85);
+  border-bottom-color: rgba(245, 197, 24, 0.85);
   box-shadow: inset 0 0 0 1px rgba(245, 197, 24, 0.42), 0 0 12px rgba(245, 197, 24, 0.18);
   opacity: 1;
 }
