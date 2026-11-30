@@ -220,6 +220,9 @@
         </div>
       </div>
 
+      <!-- Floating Top-Right Live Killfeed Overlay (left of quick tools) -->
+      <div id="hud-live-feed" class="hud-live-feed" aria-live="polite" aria-label="实时事件播报"></div>
+
       <!-- Floating Top-Right Map Quick Controls -->
       <div class="canvas-hud-tools">
         <button id="btn-zoom-in" class="tool-btn" title="放大" aria-label="放大">+</button>
@@ -263,11 +266,19 @@
 
       <div id="tab-events" class="tab-panel active">
         <div class="quick-actions-row">
-          <button class="chip-btn active" data-ev-filter="all">全场淘汰</button>
-          <button class="chip-btn" data-ev-filter="squad">仅看我方</button>
-          <button class="chip-btn" data-ev-filter="tk">友伤高光</button>
+          <button class="chip-btn active" data-ev-filter="all">全场</button>
+          <button class="chip-btn" data-ev-filter="squad">我方小队</button>
+          <button class="chip-btn" data-ev-filter="tracked">已追踪队</button>
+          <button class="chip-btn" data-ev-filter="tk">友伤</button>
         </div>
-        <p class="panel-hint">点击跳至前 3 秒 · 点 ▾ 看配件与受击 · 点玩家名查详情</p>
+        <div class="ev-team-filter-bar">
+          <select id="event-team-select" class="ev-team-select" aria-label="按指定队伍筛选事件">
+            <option value="">+ 添加指定队伍筛选...</option>
+          </select>
+          <button id="btn-clear-ev-teams" class="ev-team-clear hidden" type="button" title="清空已选队伍">清空</button>
+        </div>
+        <div id="event-team-chips" class="ev-team-chips hidden"></div>
+        <p class="panel-hint">点事件跳至前 3 秒 · 点队伍号快速筛选 · 亮底色为已发生进度</p>
         <div id="events-list" class="events-list"></div>
       </div>
 

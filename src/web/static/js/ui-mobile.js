@@ -41,6 +41,12 @@ const state = {
   showPlane: true,
   showAirdrops: true,
   eventFilter: "all",
+  eventTeamIds: new Set(),
+  filteredEvents: [],
+  lastLiveFeedSig: "",
+  lastFrontierIdx: -2,
+  eventsHovering: false,
+  eventsManualScrollUntil: 0,
   playerFilter: "",
   trackSort: "rank",
   expandedEvents: new Set(),
@@ -58,6 +64,7 @@ const controller = new ReplayController($("replay-canvas"), {
     $("timeline-slider").value = String(t);
     $("time-current").textContent = formatClock(t);
     $("time-total").textContent = formatClock(dur);
+    syncLiveEventsProgress(t);
   },
   onFrame: (aliveCount) => {
     if (typeof aliveCount === "number") {
@@ -611,10 +618,15 @@ async function openReplay(matchId, platform = "") {
       terBtn.title = "当前地图暂未配置地形图（可将地形图放入 static/maps/terrain/ 目录自动启用）";
     }
 
+    state.eventTeamIds.clear();
+    state.lastLiveFeedSig = "";
+    state.lastFrontierIdx = -2;
     controller.load(replay);
+    populateEventTeamSelect();
     renderTrackLists();
     renderEventsList();
     renderScoreboard();
+    syncLiveEventsProgress(0, { forceFeed: true });
     $("replay-loading").classList.add("hidden");
 
     // Mark match as cached locally and update cache stats badge
@@ -637,6 +649,9 @@ function closeReplay() {
   document.body.classList.remove("in-replay");
   controller.destroy();
   closePlayerModal();
+  const liveFeed = $("hud-live-feed");
+  if (liveFeed) liveFeed.innerHTML = "";
+  state.lastLiveFeedSig = "";
   $("replay-view").classList.add("hidden");
   $("dashboard-view").classList.remove("hidden");
   $("btn-back-dashboard").classList.add("hidden");
@@ -693,6 +708,11 @@ function syncReplayUI(ui) {
     $("hud-follow-badge").classList.add("hidden");
   }
   renderTrackLists();
+  if (state.eventFilter === "tracked") {
+    renderEventsList();
+  } else {
+    syncLiveEventsProgress(ui.currentTime);
+  }
 }
 
 function getPlayerFinalRank(p, replay) {
@@ -850,6 +870,309 @@ function renderKillfeedDetailHtml(ev) {
     </div>`;
 }
 
+function getEventTeamIds(ev, players) {
+  const aTid = Number(players[ev.attacker_id]?.team_id || ev.attacker_team_id || 0);
+  const vTid = Number(players[ev.victim_id]?.team_id || ev.victim_team_id || 0);
+  return [aTid, vTid];
+}
+
+function getFilteredEvents() {
+  const replay = state.currentReplay;
+  if (!replay) return [];
+  const players = replay.players || {};
+  const squadIds = new Set(
+    Object.values(players)
+      .filter((p) => p.is_squad)
+      .map((p) => p.account_id)
+  );
+  const squadTeamIds = new Set(
+    Object.values(players)
+      .filter((p) => p.is_squad && p.team_id)
+      .map((p) => Number(p.team_id))
+  );
+  const trackedTeamIds = new Set();
+  for (const aid of controller.trackedIds || []) {
+    const tid = Number(players[aid]?.team_id || 0);
+    if (tid) trackedTeamIds.add(tid);
+  }
+  const hasCustomTeams = state.eventTeamIds.size > 0;
+
+  return (replay.events || []).filter((ev) => {
+    const [aTid, vTid] = getEventTeamIds(ev, players);
+    const matchesCustomTeam =
+      hasCustomTeams && ((aTid && state.eventTeamIds.has(aTid)) || (vTid && state.eventTeamIds.has(vTid)));
+
+    if (state.eventFilter === "tk") {
+      const isTk = ev.type === "team_damage" || ev.is_team_kill;
+      if (!isTk) return false;
+      return !hasCustomTeams || matchesCustomTeam;
+    }
+
+    const isBase = ev.type === "kill" || ev.type === "knock" || ev.type === "revive" || ev.type === "chicken";
+    if (!isBase) return false;
+
+    if (state.eventFilter === "squad") {
+      if (ev.type === "chicken") return true;
+      const isSquad =
+        squadIds.size === 0 ||
+        squadIds.has(ev.attacker_id) ||
+        squadIds.has(ev.victim_id) ||
+        (aTid && squadTeamIds.has(aTid)) ||
+        (vTid && squadTeamIds.has(vTid));
+      // Union with explicitly picked teams so users can compare own squad + rival teams together
+      return isSquad || matchesCustomTeam;
+    }
+
+    if (state.eventFilter === "tracked") {
+      if (ev.type === "chicken") return true;
+      const isTracked =
+        controller.trackedIds.has(ev.attacker_id) ||
+        controller.trackedIds.has(ev.victim_id) ||
+        (aTid && trackedTeamIds.has(aTid)) ||
+        (vTid && trackedTeamIds.has(vTid));
+      return isTracked || matchesCustomTeam;
+    }
+
+    // "all" mode: if user picked specific teams, narrow to those teams (plus chicken)
+    if (hasCustomTeams) {
+      if (ev.type === "chicken") return true;
+      return matchesCustomTeam;
+    }
+    return true;
+  });
+}
+
+function populateEventTeamSelect() {
+  const sel = $("event-team-select");
+  if (!sel) return;
+  const replay = state.currentReplay;
+  if (!replay) {
+    sel.innerHTML = `<option value="">+ 添加指定队伍筛选...</option>`;
+    return;
+  }
+  const players = replay.players || {};
+  const teamsMap = new Map();
+  for (const p of Object.values(players)) {
+    const tid = Number(p.team_id || 0);
+    if (!tid) continue;
+    let entry = teamsMap.get(tid);
+    if (!entry) {
+      entry = {
+        tid,
+        isSquad: false,
+        rank: Number(replay.teams?.[String(tid)]?.rank || p.win_place || 0),
+        kills: 0,
+        names: [],
+      };
+      teamsMap.set(tid, entry);
+    }
+    if (p.is_squad) entry.isSquad = true;
+    const pRank = Number(p.win_place || 0);
+    if (pRank > 0 && (entry.rank <= 0 || pRank < entry.rank)) entry.rank = pRank;
+    entry.kills += Number(p.kills || 0);
+    if (entry.names.length < 2) entry.names.push(p.display_name || p.name);
+  }
+  const sorted = [...teamsMap.values()].sort((a, b) => {
+    if (a.isSquad !== b.isSquad) return a.isSquad ? -1 : 1;
+    const ra = a.rank > 0 ? a.rank : 999;
+    const rb = b.rank > 0 ? b.rank : 999;
+    if (ra !== rb) return ra - rb;
+    return a.tid - b.tid;
+  });
+  sel.innerHTML =
+    `<option value="">+ 添加指定队伍筛选...</option>` +
+    sorted
+      .map((t) => {
+        const star = t.isSquad ? "⭐ " : "";
+        const rankTxt = t.rank === 1 ? "🍗第1名" : t.rank > 0 ? `第${t.rank}名` : "";
+        const who = t.names.join("/");
+        return `<option value="${t.tid}">${star}队#${t.tid} ${rankTxt ? `(${rankTxt}) ` : ""}· ${t.kills}杀 · ${escapeHtml(who)}</option>`;
+      })
+      .join("");
+  renderEventTeamChips();
+}
+
+function renderEventTeamChips() {
+  const box = $("event-team-chips");
+  const clearBtn = $("btn-clear-ev-teams");
+  if (!box || !clearBtn) return;
+  const replay = state.currentReplay;
+  const tids = [...state.eventTeamIds].sort((a, b) => a - b);
+  if (tids.length === 0) {
+    box.innerHTML = "";
+    box.classList.add("hidden");
+    clearBtn.classList.add("hidden");
+    return;
+  }
+  clearBtn.classList.remove("hidden");
+  box.classList.remove("hidden");
+  box.innerHTML = tids
+    .map((tid) => {
+      const color = getTeamColor(tid, replay);
+      const isSq = Boolean(replay?.teams?.[String(tid)]?.is_squad);
+      const rank = Number(replay?.teams?.[String(tid)]?.rank || 0);
+      const rankTag = rank === 1 ? " 🍗" : rank > 0 ? ` #${rank}名` : "";
+      return `
+        <button class="ev-team-chip" type="button" data-remove-ev-team="${tid}" title="点击移除队伍 #${tid}">
+          <span class="chip-dot" style="background:${escapeHtml(color)}"></span>
+          <span>${isSq ? "我方 " : ""}队#${tid}${rankTag}</span>
+          <span class="chip-x">×</span>
+        </button>`;
+    })
+    .join("");
+  box.querySelectorAll("[data-remove-ev-team]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.eventTeamIds.delete(Number(btn.dataset.removeEvTeam));
+      renderEventTeamChips();
+      renderEventsList();
+    });
+  });
+}
+
+function toggleEventTeamFilter(teamId) {
+  const tid = Number(teamId || 0);
+  if (!tid) return;
+  if (state.eventTeamIds.has(tid)) {
+    state.eventTeamIds.delete(tid);
+  } else {
+    state.eventTeamIds.add(tid);
+  }
+  renderEventTeamChips();
+  renderEventsList();
+}
+
+function syncLiveEventsProgress(currentTime, { forceFeed = false } = {}) {
+  const replay = state.currentReplay;
+  const evs = state.filteredEvents || [];
+  const tNow = Number(currentTime || 0);
+
+  // 1. Update background progress classes on right sidebar Killfeed cards (O(N) class toggle, zero DOM rebuild)
+  const listEl = $("events-list");
+  if (listEl && evs.length > 0) {
+    const cards = listEl.querySelectorAll(".kf-card");
+    let frontierIdx = -1;
+    for (let i = 0; i < cards.length; i += 1) {
+      const evT = Number(cards[i].dataset.evT || 0);
+      if (evT <= tNow + 0.5) frontierIdx = i;
+    }
+    for (let i = 0; i < cards.length; i += 1) {
+      const card = cards[i];
+      const evT = Number(card.dataset.evT || 0);
+      const isFuture = evT > tNow + 0.5;
+      const isCurrent = !isFuture && evT >= tNow - 5.5;
+      const isPast = !isFuture && !isCurrent;
+      const isFrontier = i === frontierIdx;
+      card.classList.toggle("is-future", isFuture);
+      card.classList.toggle("is-current", isCurrent);
+      card.classList.toggle("is-past", isPast);
+      card.classList.toggle("is-frontier", isFrontier);
+    }
+
+    // Gently keep current progress frontier visible during active playback unless user is hovering/scrolling
+    const tabEventsActive = $("tab-events")?.classList.contains("active");
+    if (
+      tabEventsActive &&
+      controller.playing &&
+      frontierIdx >= 0 &&
+      frontierIdx !== state.lastFrontierIdx &&
+      !state.eventsHovering &&
+      performance.now() > state.eventsManualScrollUntil
+    ) {
+      const targetCard = cards[frontierIdx];
+      if (targetCard) {
+        const panel = $("tab-events");
+        const pRect = panel.getBoundingClientRect();
+        const cRect = targetCard.getBoundingClientRect();
+        if (cRect.bottom > pRect.bottom - 24 || cRect.top < pRect.top + 88) {
+          targetCard.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }
+    }
+    state.lastFrontierIdx = frontierIdx;
+  }
+
+  // 2. Update Floating Top-Right Live Killfeed Broadcast Overlay (only rebuild DOM when active items change)
+  const feedEl = $("hud-live-feed");
+  if (!feedEl || !replay) return;
+  const players = replay.players || {};
+  const active = [];
+  for (let i = 0; i < evs.length; i += 1) {
+    const ev = evs[i];
+    if (ev.t > tNow + 0.25) break;
+    const age = tNow - ev.t;
+    if (age >= -0.25 && age <= 10.5) {
+      active.push({ ev, idx: i, aging: age >= 7.0 });
+    }
+  }
+  const visible = active.slice(-5);
+  const sig = visible.map((x) => `${x.idx}:${x.aging ? 1 : 0}`).join("|");
+  if (!forceFeed && sig === state.lastLiveFeedSig) return;
+  state.lastLiveFeedSig = sig;
+
+  if (visible.length === 0) {
+    feedEl.innerHTML = "";
+    return;
+  }
+
+  const squadIds = new Set(
+    Object.values(players)
+      .filter((p) => p.is_squad)
+      .map((p) => p.account_id)
+  );
+
+  const badgeHtml = (aid, rawTid) => {
+    const p = players[aid];
+    const tid = p?.team_id || rawTid || 0;
+    if (!tid) return "";
+    const bg = p?.is_squad ? getPlayerVisualColor(p, replay) : getTeamColor(tid, replay);
+    return `<span class="team-badge" style="background:${escapeHtml(bg)}">${tid}</span>`;
+  };
+  const pNameHtml = (aid, fallback) => {
+    const p = players[aid];
+    const label = p ? p.display_name || p.name : fallback || "环境";
+    const col = p?.is_squad ? getPlayerVisualColor(p, replay) : "#f1f5f9";
+    return `<span class="live-feed-name" style="color:${escapeHtml(col)}">${escapeHtml(label)}</span>`;
+  };
+
+  feedEl.innerHTML = visible
+    .map(({ ev, idx, aging }) => {
+      const isSq = squadIds.has(ev.attacker_id) || squadIds.has(ev.victim_id);
+      const cls = ev.is_team_kill || ev.type === "team_damage" ? "tk-ev" : isSq ? "squad-ev" : "";
+      const ageCls = aging ? " aging" : "";
+      if (ev.type === "chicken") {
+        return `
+          <div class="live-feed-item squad-ev${ageCls}" data-live-idx="${idx}" title="点击定位事件">
+            <span>🍗 <strong>${escapeHtml(ev.attacker_name)}</strong> 赢得本局吃鸡</span>
+          </div>`;
+      }
+      const actionCls = ev.is_team_kill || ev.type === "team_damage" ? "tk" : ev.type;
+      const iconHtml =
+        ev.type === "knock" ? SVG_KNOCK : ev.type === "revive" ? SVG_REVIVE : SVG_KILL;
+      const hsHtml = ev.is_headshot ? SVG_HEADSHOT : "";
+      const hsCls = ev.is_headshot ? " ev-hs" : "";
+      return `
+        <div class="live-feed-item ${cls} ev-${actionCls}${hsCls}${ageCls}" data-live-idx="${idx}" title="点击定位交火点">
+          <span class="live-feed-time">${formatClock(ev.t)}</span>
+          ${badgeHtml(ev.attacker_id, ev.attacker_team_id)}
+          ${pNameHtml(ev.attacker_id, ev.attacker_name)}
+          <span class="live-feed-act ${actionCls}${ev.is_headshot ? " hs" : ""}">
+            <span>${escapeHtml(ev.weapon)}</span>${iconHtml}${hsHtml}
+          </span>
+          ${pNameHtml(ev.victim_id, ev.victim_name)}
+          ${badgeHtml(ev.victim_id, ev.victim_team_id)}
+        </div>`;
+    })
+    .join("");
+
+  feedEl.querySelectorAll("[data-live-idx]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const ev = evs[Number(el.dataset.liveIdx)];
+      if (ev) controller.jumpToEvent(ev);
+    });
+  });
+}
+
 function renderEventsList() {
   const replay = state.currentReplay;
   if (!replay) return;
@@ -860,29 +1183,22 @@ function renderEventsList() {
       .map((p) => p.account_id)
   );
 
-  const evs = (replay.events || []).filter((ev) => {
-    if (state.eventFilter === "tk") {
-      return ev.type === "team_damage" || ev.is_team_kill;
-    }
-    if (state.eventFilter === "squad") {
-      if (ev.type === "chicken") return true;
-      return squadIds.size === 0 || squadIds.has(ev.attacker_id) || squadIds.has(ev.victim_id);
-    }
-    return ev.type === "kill" || ev.type === "knock" || ev.type === "revive" || ev.type === "chicken";
-  });
+  const evs = getFilteredEvents();
+  state.filteredEvents = evs;
 
   const container = $("events-list");
   if (!evs.length) {
     container.innerHTML = `<div class="panel-hint">当前筛选下暂无事件记录</div>`;
+    syncLiveEventsProgress(controller.currentTime, { forceFeed: true });
     return;
   }
 
-  const teamBadge = (aid, rawTeamId, side) => {
+  const teamBadge = (aid, rawTeamId) => {
     const p = players[aid];
     const tid = p?.team_id || rawTeamId || 0;
     if (!tid) return "";
     const bg = p?.is_squad ? getPlayerVisualColor(p, replay) : getTeamColor(tid, replay);
-    return `<span class="team-badge" style="background:${escapeHtml(bg)}" title="队伍 #${tid}">${tid}</span>`;
+    return `<span class="team-badge clickable-team" data-filter-team="${tid}" style="background:${escapeHtml(bg)}" title="点击筛选队伍 #${tid} 相关事件">${tid}</span>`;
   };
 
   const nameSpan = (aid, fallbackName) => {
@@ -903,7 +1219,7 @@ function renderEventsList() {
 
       if (ev.type === "chicken") {
         return `
-          <div class="kf-card squad-ev ev-chicken">
+          <div class="kf-card squad-ev ev-chicken" data-ev-t="${ev.t}">
             <div class="kf-row" data-ev-idx="${idx}">
               <span class="kf-time">${formatClock(ev.t)}</span>
               <div class="kf-chicken-banner">🍗 <strong>${escapeHtml(ev.attacker_name)}</strong> 赢得本局吃鸡</div>
@@ -924,12 +1240,12 @@ function renderEventsList() {
       const hsCls = ev.is_headshot ? " ev-hs" : "";
 
       return `
-        <div class="kf-card ${cls} ev-${actionCls}${hsCls}">
+        <div class="kf-card ${cls} ev-${actionCls}${hsCls}" data-ev-t="${ev.t}">
           <div class="kf-row" data-ev-idx="${idx}">
             <span class="kf-time">${formatClock(ev.t)}</span>
             <div class="kf-main">
               <span class="kf-player left" title="${escapeHtml(ev.attacker_name)}">
-                ${teamBadge(ev.attacker_id, ev.attacker_team_id, "left")}
+                ${teamBadge(ev.attacker_id, ev.attacker_team_id)}
                 ${nameSpan(ev.attacker_id, ev.attacker_name)}
               </span>
               <span class="kf-action ${actionCls}${ev.is_headshot ? " hs" : ""}" title="${escapeHtml(ev.weapon)}${distStr}">
@@ -938,7 +1254,7 @@ function renderEventsList() {
               </span>
               <span class="kf-player right" title="${escapeHtml(ev.victim_name)}">
                 ${nameSpan(ev.victim_id, ev.victim_name)}
-                ${teamBadge(ev.victim_id, ev.victim_team_id, "right")}
+                ${teamBadge(ev.victim_id, ev.victim_team_id)}
               </span>
             </div>
             ${
@@ -976,6 +1292,15 @@ function renderEventsList() {
       openPlayerModal(el.dataset.inspectAid);
     });
   });
+
+  container.querySelectorAll("[data-filter-team]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleEventTeamFilter(Number(el.dataset.filterTeam));
+    });
+  });
+
+  syncLiveEventsProgress(controller.currentTime, { forceFeed: true });
 }
 
 function renderScoreboard() {
@@ -1694,6 +2019,46 @@ function bindUIEvents() {
       renderEventsList();
     });
   });
+
+  $("event-team-select")?.addEventListener("change", (e) => {
+    const tid = Number(e.target.value || 0);
+    if (tid > 0) {
+      state.eventTeamIds.add(tid);
+      e.target.value = "";
+      renderEventTeamChips();
+      renderEventsList();
+    }
+  });
+
+  $("btn-clear-ev-teams")?.addEventListener("click", () => {
+    state.eventTeamIds.clear();
+    renderEventTeamChips();
+    renderEventsList();
+  });
+
+  const tabEventsPanel = $("tab-events");
+  if (tabEventsPanel) {
+    tabEventsPanel.addEventListener("pointerenter", () => {
+      state.eventsHovering = true;
+    });
+    tabEventsPanel.addEventListener("pointerleave", () => {
+      state.eventsHovering = false;
+    });
+    tabEventsPanel.addEventListener(
+      "wheel",
+      () => {
+        state.eventsManualScrollUntil = performance.now() + 3000;
+      },
+      { passive: true }
+    );
+    tabEventsPanel.addEventListener(
+      "touchstart",
+      () => {
+        state.eventsManualScrollUntil = performance.now() + 3500;
+      },
+      { passive: true }
+    );
+  }
 }
 
 async function bootstrapAfterAuth() {
